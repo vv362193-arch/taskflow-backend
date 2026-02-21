@@ -1,0 +1,268 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider  = "postgresql"
+  url       = env("DATABASE_URL")
+  directUrl = env("DIRECT_URL")
+}
+
+// ─────────────────────────────────────────────
+// Enums
+// ─────────────────────────────────────────────
+
+enum MemberRole {
+  owner
+  admin
+  responsible
+  worker
+}
+
+enum TaskStatus {
+  todo
+  in_progress
+  review
+  done
+}
+
+enum TaskPriority {
+  low
+  medium
+  high
+  urgent
+}
+
+enum ActivityAction {
+  task_created
+  task_moved
+  task_assigned
+  task_completed
+  comment_added
+  member_invited
+  subtask_completed
+}
+
+enum ProjectColor {
+  indigo
+  emerald
+  amber
+  red
+  pink
+  cyan
+}
+
+// ─────────────────────────────────────────────
+// Models
+// ─────────────────────────────────────────────
+
+/// Maps to frontend AuthUser: { id, name, email, avatarUrl? }
+model User {
+  id        String   @id @default(uuid())
+  name      String
+  email     String   @unique
+  password  String
+  avatarUrl String?
+  createdAt DateTime @default(now())
+
+  ownedProjects Project[]       @relation("ProjectOwner")
+  memberships   ProjectMember[]
+  taskAssignees TaskAssignee[]
+  primaryTasks  Task[]          @relation("PrimaryAssignee")
+  comments      Comment[]
+  activities    Activity[]
+  notifications Notification[]
+  refreshTokens RefreshToken[]
+  uploads       Attachment[]    @relation("Uploader")
+
+  @@map("users")
+}
+
+/// Maps to frontend Project: { id, name, description, owner_id, created_at, deadline?, color? }
+/// Note: frontend uses snake_case owner_id / created_at — mapping happens in route layer
+model Project {
+  id          String        @id @default(uuid())
+  name        String
+  description String        @default("")
+  ownerId     String
+  createdAt   DateTime      @default(now())
+  deadline    DateTime?
+  color       ProjectColor?
+
+  owner      User            @relation("ProjectOwner", fields: [ownerId], references: [id])
+  members    ProjectMember[]
+  tasks      Task[]
+  activities Activity[]
+
+  @@map("projects")
+}
+
+/// Maps to frontend ProjectMember: { id, project_id, user_id, role, joined_at, profile? }
+model ProjectMember {
+  id        String     @id @default(uuid())
+  projectId String
+  userId    String
+  role      MemberRole @default(worker)
+  joinedAt  DateTime   @default(now())
+
+  project Project @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user    User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([projectId, userId])
+  @@map("project_members")
+}
+
+/// Maps to frontend Task: { id, title, description, status, priority, assignee_id, assignee_ids[],
+///   project_id, deadline, position, created_at, labels[], subtasks[], attachments[] }
+model Task {
+  id          String       @id @default(uuid())
+  title       String
+  description String       @default("")
+  status      TaskStatus   @default(todo)
+  priority    TaskPriority @default(medium)
+  assigneeId  String?
+  projectId   String
+  deadline    DateTime?
+  position    Float        @default(0)
+  createdAt   DateTime     @default(now())
+  labels      String[]     @default([])
+
+  assignee    User?          @relation("PrimaryAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  project     Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  assignees   TaskAssignee[]
+  subtasks    Subtask[]
+  attachments Attachment[]
+  comments    Comment[]
+
+  @@map("tasks")
+}
+
+/// Join table for multi-assignee support (assignee_ids[] on frontend)
+model TaskAssignee {
+  id     String @id @default(uuid())
+  taskId String
+  userId String
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([taskId, userId])
+  @@map("task_assignees")
+}
+
+/// Maps to frontend Subtask: { id, title, completed, createdAt }
+model Subtask {
+  id        String   @id @default(uuid())
+  taskId    String
+  title     String
+  completed Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+
+  @@map("subtasks")
+}
+
+/// Maps to frontend TaskAttachment: { id, name, size, type, dataUrl, createdAt, uploadedBy, uploadedByName }
+/// dataUrl → url (stored as Supabase Storage public URL, mapped to dataUrl in response)
+model Attachment {
+  id             String   @id @default(uuid())
+  taskId         String
+  name           String
+  size           Int
+  type           String
+  url            String
+  uploadedBy     String
+  uploadedByName String
+  createdAt      DateTime @default(now())
+
+  task     Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  uploader User @relation("Uploader", fields: [uploadedBy], references: [id])
+
+  @@map("attachments")
+}
+
+/// Maps to frontend Comment: { id, task_id, user_id, user_name, text, mentions?, created_at }
+model Comment {
+  id        String   @id @default(uuid())
+  taskId    String
+  userId    String
+  userName  String
+  text      String
+  mentions  Json?
+  createdAt DateTime @default(now())
+
+  task Task @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  user User @relation(fields: [userId], references: [id])
+
+  @@map("comments")
+}
+
+/// Maps to frontend ActivityEvent: { id, projectId, userId, userName, userInitial,
+///   action, details, taskId?, taskTitle?, createdAt }
+/// Note: frontend uses camelCase for all Activity fields
+model Activity {
+  id          String         @id @default(uuid())
+  projectId   String
+  userId      String
+  userName    String
+  userInitial String
+  action      ActivityAction
+  details     String
+  taskId      String?
+  taskTitle   String?
+  createdAt   DateTime       @default(now())
+
+  project       Project        @relation(fields: [projectId], references: [id], onDelete: Cascade)
+  user          User           @relation(fields: [userId], references: [id])
+  notifications Notification[]
+
+  @@map("activities")
+}
+
+/// Maps to frontend Notification: { id, userId, activityId, read, createdAt,
+///   text, taskId?, projectId?, actorInitial, actorName }
+/// Note: frontend uses camelCase for all Notification fields
+model Notification {
+  id           String   @id @default(uuid())
+  userId       String
+  activityId   String
+  read         Boolean  @default(false)
+  createdAt    DateTime @default(now())
+  text         String
+  taskId       String?
+  projectId    String?
+  actorInitial String
+  actorName    String
+
+  user     User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  activity Activity @relation(fields: [activityId], references: [id], onDelete: Cascade)
+
+  @@map("notifications")
+}
+
+/// JWT refresh tokens — stored hashed, httpOnly cookie
+model RefreshToken {
+  id        String   @id @default(uuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("refresh_tokens")
+}
+
+/// Maps to frontend Label: { id, name, color, bgClass, textClass, isCustom? }
+/// Labels are global (not per-project), matching the frontend localStorage behavior
+model Label {
+  id        String  @id @default(uuid())
+  name      String
+  color     String
+  bgClass   String
+  textClass String
+  isCustom  Boolean @default(false)
+
+  @@map("labels")
+}
